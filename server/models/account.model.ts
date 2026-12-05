@@ -17,7 +17,7 @@ const accountSchema = new mongoose.Schema(
       required: true,
     },
     handle: { type: String, required: true },
-    zernioAccountId: { type: String },
+    zernioAccountId: { type: String, unique: true, sparse: true },
     accessToken: { type: String },
     refreshToken: { type: String },
     tokenExpiresAt: { type: Date },

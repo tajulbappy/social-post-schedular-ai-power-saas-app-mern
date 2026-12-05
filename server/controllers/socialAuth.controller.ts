@@ -1,42 +1,60 @@
 // Helper to ensure user has a Zernio profile.
 
-import { Request, Response } from "express";
+import { Response } from "express";
 import zernio from "../config/zernio.js";
 import { User } from "../models/user.model.js";
 import { Account } from "../models/account.model.js";
 import { AuthRequest } from "../middleware/authMiddleware.js";
 
-const getOrCreateZernioProfile = async (user: any): Promise<string> => {
-  try {
-    const result = await zernio.profiles.listProfiles();
-    const data = result.data as any;
-    const profiles: any[] = Array.isArray(data)
-      ? data
-      : data?.profiles || data?.data || [];
+class OwnershipConflict extends Error {}
 
-    if (profiles.length > 0) {
-      const pid = profiles[0]._id || profiles[0].id;
-      await User.findByIdAndUpdate(user._id, { zernioProfileId: pid });
-      return pid;
-    }
-
-    const createResult = await zernio.profiles.createProfile({
-      body: { name: `${user.name || user.email}'s workspace` } as any,
-    });
-
-    const created = (createResult.data as any)?.profile || createResult.data;
-    const pid = created?._id || created?.id;
-
-    if (!pid) {
-      throw new Error("Failed to create Zernio profile - no ID returned");
-    }
-
-    await User.findByIdAndUpdate(user._id, { zernioProfileId: pid });
-    return pid;
-  } catch (error: any) {
-    console.error("getOrCreateZernioProfile Error:", error?.message || error);
-    throw error;
+const assertProfileOwner = async (profileId: string, userId: string) => {
+  if (await User.exists({ zernioProfileId: profileId, _id: { $ne: userId } })) {
+    throw new OwnershipConflict("Zernio profile is already assigned to another user");
   }
+};
+
+const getOrCreateZernioProfile = async (user: AuthRequest["user"]): Promise<string> => {
+  // Reload the stored mapping in case another request has just connected the user.
+  const currentUser = await User.findById(user._id);
+  if (!currentUser) {
+    throw new Error("User no longer exists");
+  }
+
+  if (currentUser.zernioProfileId) {
+    await assertProfileOwner(currentUser.zernioProfileId, user._id);
+    return currentUser.zernioProfileId;
+  }
+
+  const result = await zernio.profiles.createProfile({
+    body: { name: `${currentUser.name || currentUser.email}'s workspace` },
+  });
+  const data = result.data as {
+    profile?: { _id?: string; id?: string };
+    _id?: string;
+    id?: string;
+  } | undefined;
+  const created = data?.profile ?? data;
+  const profileId = created?._id || created?.id;
+  if (typeof profileId !== "string" || !profileId) {
+    throw new Error("Failed to create Zernio profile - no ID returned");
+  }
+  await assertProfileOwner(profileId, user._id);
+
+  // Keep the winning profile if two requests started with no saved mapping.
+  const updated = await User.findOneAndUpdate(
+    { _id: user._id, zernioProfileId: { $in: [null, ""] } },
+    { $set: { zernioProfileId: profileId } },
+    { returnDocument: "after" }
+  );
+  const savedProfileId = updated?.zernioProfileId ??
+    (await User.findById(user._id))?.zernioProfileId;
+  if (!savedProfileId) {
+    throw new Error("Failed to save Zernio profile");
+  }
+
+  await assertProfileOwner(savedProfileId, user._id);
+  return savedProfileId;
 };
 
 // Generate OAuth authorization URL
@@ -48,10 +66,16 @@ export const generateAuthUrl = async (
 ): Promise<void> => {
   try {
     const { platform } = req.params;
+    const appUrl = new URL(process.env.APP_URL ?? "");
+    if (!["http:", "https:"].includes(appUrl.protocol) || appUrl.username || appUrl.password) {
+      throw new Error("APP_URL must be an absolute HTTP(S) application URL");
+    }
+    if (req.headers.origin !== undefined && req.headers.origin !== appUrl.origin) {
+      res.status(400).json({ error: "Origin is not allowed" });
+      return;
+    }
+    const redirectUrl = new URL("/accounts", appUrl).href;
     const profileId = await getOrCreateZernioProfile(req.user);
-
-    const origin = req.headers.origin;
-    const redirectUrl = `${origin}/accounts`;
 
     const result = await zernio.connect.getConnectUrl({
       path: { platform: platform as any },
@@ -73,7 +97,8 @@ export const generateAuthUrl = async (
 
     res.json({ url: authUrl });
   } catch (error: any) {
-    res.status(500).json({ error: error?.message || "Server Error" });
+    res.status(error instanceof OwnershipConflict ? 409 : 500)
+      .json({ error: error?.message || "Server Error" });
   }
 };
 
@@ -84,7 +109,7 @@ export const generateAuthUrl = async (
 export const syncConnectedAccounts = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const profileId = await getOrCreateZernioProfile(req.user);
-    const result = await zernio.accounts.listAccounts({ query: { profileId } as any });
+    const result = await zernio.accounts.listAccounts({ query: { profileId } });
 
     const data = result.data as any;
     const zernioAccounts: any[] = data?.accounts || (Array.isArray(data) ? data : []);
@@ -93,8 +118,8 @@ export const syncConnectedAccounts = async (req: AuthRequest, res: Response): Pr
 
     for (const zAccount of zernioAccounts) {
       const zid = zAccount._id || zAccount.id;
-      
-      if (!zid) {
+
+      if (typeof zid !== "string" || !zid) {
         console.warn("Skipping account with no ID:", zAccount);
         continue;
       }
@@ -106,27 +131,37 @@ export const syncConnectedAccounts = async (req: AuthRequest, res: Response): Pr
         continue;
       }
 
-      const account = await Account.findOneAndUpdate(
-        { zernioAccountId: zid },
-        {
-          user: req.user._id,
-          platform: normalizedPlatform,
-          handle: zAccount.handle || zAccount.name || zAccount.handle || "Unknown",
-          zernioAccountId: zid,
-          status: "connected",
-          avatarUrl: zAccount.avatarUrl || zAccount.picture || zAccount.profile_image_url,
+      const accountProfileId = typeof zAccount.profileId === "string"
+        ? zAccount.profileId
+        : zAccount.profileId?._id ?? zAccount.profileId?.id;
+      if (accountProfileId != null && accountProfileId !== profileId) {
+        throw new OwnershipConflict("Zernio account belongs to another profile");
+      }
 
-        }
-        , { upsert: true, returnDocument: 'after' }
-      
-      )
+      const account = await Account.findOneAndUpdate(
+        { zernioAccountId: zid, user: req.user._id },
+        {
+          platform: normalizedPlatform,
+          handle: zAccount.username || zAccount.displayName || zAccount.handle || zAccount.name || "Unknown",
+          zernioAccountId: zid,
+          status: zAccount.needsReconnection === true ? "disconnected" : "connected",
+          avatarUrl: zAccount.avatarUrl || zAccount.picture || zAccount.profile_image_url,
+        },
+        { upsert: true, returnDocument: "after" }
+      );
       syncedAccounts.push(account);
     }
 
     res.json(syncedAccounts);
-  
+
   } catch (error: any) {
+    if (error instanceof OwnershipConflict || error?.code === 11000) {
+      res.status(409).json({
+        message: error instanceof OwnershipConflict ? error.message : "Zernio account conflicts with an existing account",
+      });
+      return;
+    }
     res.status(500).json({ message: error?.message || "Server Error" });
-  
+
   }
 }

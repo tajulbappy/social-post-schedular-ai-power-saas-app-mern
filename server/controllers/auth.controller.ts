@@ -1,16 +1,16 @@
 import { Request, Response } from "express";
 import { User } from "../models/user.model.js";
 import bcrypt from "bcrypt";
-import jwt from "jsonwebtoken";
+import { jwtSecret } from "../config/auth.js";
+import signToken from "../helpers/JWTwebToken.js";
 
-// JWT web token configuration
-const generateToken = (id: string) => {
-  return jwt.sign(
-    { id },
-    (process.env.JWT_SECRET as string) || "fallback_secret",
-    { expiresIn: "30d" }
-  );
-};
+const generateToken = (id: string) => signToken({ id }, jwtSecret, "30d");
+
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0;
+
+const isValidPassword = (value: unknown): value is string =>
+  isNonEmptyString(value) && Buffer.byteLength(value, "utf8") <= 72;
 
 // Register a new user : POST /api/auth/register
 export const registerUser = async (
@@ -18,7 +18,11 @@ export const registerUser = async (
   res: Response
 ): Promise<void> => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body ?? {};
+    if (!isNonEmptyString(name) || !isNonEmptyString(email) || !isValidPassword(password)) {
+      res.status(400).json({ message: "Name, email and a password of 1 to 72 UTF-8 bytes are required" });
+      return;
+    }
     const userExist = await User.findOne({ email });
     if (userExist) {
       res.status(400).json({ message: "User already exists" });
@@ -44,8 +48,8 @@ export const registerUser = async (
     } else {
       res.status(400).json({ message: "Invalid user data" });
     }
-  } catch (error: any) {
-    res.status(500).json({ message: error?.message || "Server error" });
+  } catch {
+    res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -53,7 +57,11 @@ export const registerUser = async (
 
 export const loginUser = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body ?? {};
+    if (!isNonEmptyString(email) || !isValidPassword(password)) {
+      res.status(400).json({ message: "Email and a password of 1 to 72 UTF-8 bytes are required" });
+      return;
+    }
     const user = await User.findOne({ email });
 
     if (user && (await bcrypt.compare(password, user.password))) {
@@ -66,7 +74,7 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
     } else {
       res.status(401).json({ message: "Invalid email or password" });
     }
-  } catch (error: any) {
-    res.status(500).json({ message: error?.message || "Server error" });
+  } catch {
+    res.status(500).json({ message: "Server error" });
   }
 };

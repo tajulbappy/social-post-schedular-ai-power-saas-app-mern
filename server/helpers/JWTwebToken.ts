@@ -4,7 +4,11 @@
 // const jwt = require("jsonwebtoken");
 import jwt from "jsonwebtoken";
 
-const generateToken = (payload:object, secretKey:string, expiresIn:string) => {
+const generateToken = (
+  payload: object,
+  secretKey: string,
+  expiresIn: NonNullable<jwt.SignOptions["expiresIn"]>
+) => {
   // Validate payload
   if (typeof payload !== "object" || !payload) {
     throw new Error("Payload must be a non-empty object");
@@ -16,7 +20,7 @@ const generateToken = (payload:object, secretKey:string, expiresIn:string) => {
   }
 
   // ✅ Validate expiresIn
-  if (!expiresIn) {
+  if (expiresIn === undefined || expiresIn === null || (typeof expiresIn === "string" && expiresIn.length === 0)) {
     throw new Error("expiresIn must be provided (e.g. '7d', '1h', '20m')");
   }
 

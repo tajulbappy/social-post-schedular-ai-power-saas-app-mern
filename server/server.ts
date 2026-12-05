@@ -2,6 +2,7 @@ import "dotenv/config";
 import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import connectDB from "./config/db.js";
+import { Account } from "./models/account.model.js";
 import authRouter from "./routes/auth.route.js";
 import socialAuthRouter from "./routes/socialAuth.route.js";
 
@@ -9,6 +10,7 @@ const app = express();
 
 // Database connection
 await connectDB();
+await Account.init();
 
 // Middleware
 app.use(cors());
