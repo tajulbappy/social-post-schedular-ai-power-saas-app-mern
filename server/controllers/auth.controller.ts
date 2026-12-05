@@ -1,10 +1,29 @@
 import { Request, Response } from "express";
 import { User } from "../models/user.model.js";
 import bcrypt from "bcrypt";
-import { jwtSecret } from "../config/auth.js";
-import signToken from "../helpers/JWTwebToken.js";
+import jwt from "jsonwebtoken";
 
-const generateToken = (id: string) => signToken({ id }, jwtSecret, "30d");
+const generateToken = (id: string) => {
+  if (typeof id !== "string" || id.trim() === "") {
+    throw new Error("User ID must be a non-empty string");
+  }
+
+  const secretKey = process.env.JWT_SECRET;
+  if (typeof secretKey !== "string" || secretKey.trim() === "") {
+    throw new Error(
+      "JWT_SECRET environment variable must be a non-empty string"
+    );
+  }
+
+  const expiresIn = "30d"; // Token expires in 30 days
+  try {
+    const token = jwt.sign({ id }, secretKey, { expiresIn });
+    return token;
+  } catch (error) {
+    console.error("Failed to create JWT:", error);
+    throw error;
+  }
+};
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0;
@@ -19,8 +38,17 @@ export const registerUser = async (
 ): Promise<void> => {
   try {
     const { name, email, password } = req.body ?? {};
-    if (!isNonEmptyString(name) || !isNonEmptyString(email) || !isValidPassword(password)) {
-      res.status(400).json({ message: "Name, email and a password of 1 to 72 UTF-8 bytes are required" });
+    if (
+      !isNonEmptyString(name) ||
+      !isNonEmptyString(email) ||
+      !isValidPassword(password)
+    ) {
+      res
+        .status(400)
+        .json({
+          message:
+            "Name, email and a password of 1 to 72 UTF-8 bytes are required",
+        });
       return;
     }
     const userExist = await User.findOne({ email });
@@ -59,7 +87,11 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
   try {
     const { email, password } = req.body ?? {};
     if (!isNonEmptyString(email) || !isValidPassword(password)) {
-      res.status(400).json({ message: "Email and a password of 1 to 72 UTF-8 bytes are required" });
+      res
+        .status(400)
+        .json({
+          message: "Email and a password of 1 to 72 UTF-8 bytes are required",
+        });
       return;
     }
     const user = await User.findOne({ email });
