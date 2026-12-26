@@ -1,7 +1,7 @@
 import express from "express";
 import { protect } from "../middleware/authMiddleware.js";
 import { generatePost, getGenerations, getPosts, schedulePost } from "../controllers/post.controller.js";
-import { upload } from "../middleware/multer.js";
+import { upload } from "../config/multer.js";
 
 
 const postRouter = express.Router();
